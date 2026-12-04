@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.1]
+
+- **Hardened multi-stage `Containerfile` (`.containerignore`, `Containerfile`)**:
+  - Rootless distroless container build for `glpi-agent-rs` with minimal runtime surface.
+- **Reproducible Debian package builder (`deploy/build-deb.sh`)**:
+  - Builds `amd64` and `arm64` `.deb` packages bundling the binary, hardened systemd unit,
+    and example configuration.
+- **Deployment documentation (`docs/deployment.md`, `README.md`)**:
+  - End-to-end deployment guide covering systemd, `.deb` packages, and container setups.
+- **Automated release pipeline (`.github/workflows/release.yml`, `.github/workflows/ci.yml`)**:
+  - Tag-triggered release workflow building `x86_64` and `aarch64` tarballs, `.deb`
+    packages, and `SHA256SUMS`, and publishing GitHub Releases automatically, with
+    SHA-pinned GitHub Actions.
+
 ## 0.3.0
 
 - **Rich hardware, storage & container runtime collectors (`src/collectors/storage.rs`,
