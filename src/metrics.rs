@@ -1,19 +1,26 @@
 //! Local Prometheus text-format metrics renderer and optional loopback `/metrics` server.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-/// Lock-free atomic metrics registry for `glpi-agent-rs`.
+/// Cumulative histogram upper bounds (in milliseconds) for WebSocket heartbeat RTT.
+pub const WS_RTT_BUCKETS_MS: [f64; 10] = [
+    1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0,
+];
+
+/// Lock-free atomic (plus small label map) metrics registry for `glpi-agent-rs`.
 #[derive(Debug, Default)]
 pub struct AgentMetrics {
     pub inventory_sent_total: AtomicU64,
     pub inventory_errors_total: AtomicU64,
     pub inventory_deltas_total: AtomicU64,
+    pub diff_events_total: AtomicU64,
     pub ws_reconnects_total: AtomicU64,
     pub ws_connected: AtomicU64,
     pub probes_executed_total: AtomicU64,
@@ -27,6 +34,13 @@ pub struct AgentMetrics {
     load1_bits: AtomicU64,
     /// Stored as `f64::to_bits()`.
     mem_used_percent_bits: AtomicU64,
+    /// Non-cumulative per-bucket counters for WebSocket RTT (cumulative computed at render time).
+    ws_rtt_buckets: [AtomicU64; 10],
+    ws_rtt_count: AtomicU64,
+    /// Sum of observed RTTs in microseconds (rendered in milliseconds).
+    ws_rtt_sum_us: AtomicU64,
+    /// Counter per `(kind, severity)` for proactive watchdog alerts.
+    watchdog_alerts: Mutex<BTreeMap<(String, String), u64>>,
 }
 
 impl AgentMetrics {
@@ -47,11 +61,43 @@ impl AgentMetrics {
             .store(bytes as u64, Ordering::Relaxed);
     }
 
+    /// Records a WebSocket heartbeat round-trip latency sample in milliseconds.
+    pub fn observe_ws_rtt_ms(&self, rtt_ms: f64) {
+        let clamped = if rtt_ms.is_finite() && rtt_ms >= 0.0 {
+            rtt_ms
+        } else {
+            0.0
+        };
+        for (idx, &bound) in WS_RTT_BUCKETS_MS.iter().enumerate() {
+            if clamped <= bound {
+                self.ws_rtt_buckets[idx].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        self.ws_rtt_count.fetch_add(1, Ordering::Relaxed);
+        let us = (clamped * 1000.0).round() as u64;
+        self.ws_rtt_sum_us.fetch_add(us, Ordering::Relaxed);
+    }
+
+    /// Increments `glpi_agent_watchdog_alerts_total{kind,severity}`.
+    pub fn record_watchdog_alert(&self, kind: &str, severity: &str) {
+        if let Ok(mut map) = self.watchdog_alerts.lock() {
+            *map.entry((kind.to_string(), severity.to_string()))
+                .or_insert(0) += 1;
+        }
+    }
+
+    /// Increments both `inventory_deltas_total` and `diff_events_total`.
+    pub fn record_diff_event(&self) {
+        self.inventory_deltas_total.fetch_add(1, Ordering::Relaxed);
+        self.diff_events_total.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Renders all metrics in Prometheus text exposition format (0.0.4).
     pub fn render_prometheus(&self) -> String {
-        let mut out = String::with_capacity(1024);
+        let mut out = String::with_capacity(2048);
         let load1 = f64::from_bits(self.load1_bits.load(Ordering::Relaxed));
         let mem_pct = f64::from_bits(self.mem_used_percent_bits.load(Ordering::Relaxed));
+        let spool_bytes = self.spool_queued_bytes.load(Ordering::Relaxed);
 
         let _ = writeln!(
             out,
@@ -80,6 +126,12 @@ impl AgentMetrics {
         );
         push_counter(
             &mut out,
+            "glpi_agent_diff_events_total",
+            "Total inventory diff events emitted to the realtime stream.",
+            self.diff_events_total.load(Ordering::Relaxed),
+        );
+        push_counter(
+            &mut out,
             "glpi_agent_ws_reconnects_total",
             "Total WebSocket reconnection attempts.",
             self.ws_reconnects_total.load(Ordering::Relaxed),
@@ -90,6 +142,41 @@ impl AgentMetrics {
             "Whether the WebSocket link is currently connected and welcomed (1 or 0).",
             self.ws_connected.load(Ordering::Relaxed),
         );
+
+        // WebSocket heartbeat RTT histogram
+        let rtt_count = self.ws_rtt_count.load(Ordering::Relaxed);
+        let rtt_sum_ms = self.ws_rtt_sum_us.load(Ordering::Relaxed) as f64 / 1000.0;
+        let _ = writeln!(
+            out,
+            "# HELP glpi_agent_ws_rtt_ms WebSocket heartbeat round-trip latency in milliseconds.\n\
+             # TYPE glpi_agent_ws_rtt_ms histogram"
+        );
+        for (idx, &bound) in WS_RTT_BUCKETS_MS.iter().enumerate() {
+            let count = self.ws_rtt_buckets[idx].load(Ordering::Relaxed);
+            let _ = writeln!(out, "glpi_agent_ws_rtt_ms_bucket{{le=\"{bound}\"}} {count}");
+        }
+        let _ = writeln!(
+            out,
+            "glpi_agent_ws_rtt_ms_bucket{{le=\"+Inf\"}} {rtt_count}\n\
+             glpi_agent_ws_rtt_ms_sum {rtt_sum_ms:.3}\n\
+             glpi_agent_ws_rtt_ms_count {rtt_count}"
+        );
+
+        // Watchdog alerts counter by {kind, severity}
+        let _ = writeln!(
+            out,
+            "# HELP glpi_agent_watchdog_alerts_total Total proactive watchdog alerts emitted by kind and severity.\n\
+             # TYPE glpi_agent_watchdog_alerts_total counter"
+        );
+        if let Ok(map) = self.watchdog_alerts.lock() {
+            for ((kind, severity), count) in map.iter() {
+                let _ = writeln!(
+                    out,
+                    "glpi_agent_watchdog_alerts_total{{kind=\"{kind}\",severity=\"{severity}\"}} {count}"
+                );
+            }
+        }
+
         push_counter(
             &mut out,
             "glpi_agent_probes_executed_total",
@@ -118,7 +205,13 @@ impl AgentMetrics {
             &mut out,
             "glpi_agent_spool_queued_bytes",
             "Current size in bytes of the offline spool.",
-            self.spool_queued_bytes.load(Ordering::Relaxed),
+            spool_bytes,
+        );
+        push_gauge_u64(
+            &mut out,
+            "glpi_agent_spool_depth_bytes",
+            "Current offline spool depth in bytes.",
+            spool_bytes,
         );
         push_counter(
             &mut out,
@@ -208,22 +301,39 @@ mod tests {
     fn renders_prometheus_exposition_format() {
         let m = AgentMetrics::new();
         m.inventory_sent_total.fetch_add(3, Ordering::Relaxed);
-        m.inventory_deltas_total.fetch_add(2, Ordering::Relaxed);
+        m.record_diff_event();
+        m.record_diff_event();
         m.probes_executed_total.fetch_add(5, Ordering::Relaxed);
         m.probes_rejected_total.fetch_add(1, Ordering::Relaxed);
         m.ws_connected.store(1, Ordering::Relaxed);
         m.set_spool_gauges(4, 512);
         m.set_telemetry_gauges(1.25, 64.5);
+        m.observe_ws_rtt_ms(12.5);
+        m.observe_ws_rtt_ms(120.0);
+        m.record_watchdog_alert("cert_expiring", "critical");
+        m.record_watchdog_alert("resource_pressure", "warning");
 
         let text = m.render_prometheus();
         assert!(text.contains("# TYPE glpi_agent_inventory_sent_total counter"));
         assert!(text.contains("glpi_agent_inventory_sent_total 3"));
         assert!(text.contains("glpi_agent_inventory_deltas_total 2"));
+        assert!(text.contains("glpi_agent_diff_events_total 2"));
         assert!(text.contains("glpi_agent_probes_executed_total 5"));
         assert!(text.contains("glpi_agent_probes_rejected_total 1"));
         assert!(text.contains("glpi_agent_ws_connected 1"));
         assert!(text.contains("glpi_agent_spool_queued_items 4"));
         assert!(text.contains("glpi_agent_spool_queued_bytes 512"));
+        assert!(text.contains("glpi_agent_spool_depth_bytes 512"));
+        assert!(text.contains("glpi_agent_ws_rtt_ms_bucket{le=\"25\"} 1"));
+        assert!(text.contains("glpi_agent_ws_rtt_ms_bucket{le=\"250\"} 2"));
+        assert!(text.contains("glpi_agent_ws_rtt_ms_bucket{le=\"+Inf\"} 2"));
+        assert!(text.contains("glpi_agent_ws_rtt_ms_count 2"));
+        assert!(text.contains(
+            "glpi_agent_watchdog_alerts_total{kind=\"cert_expiring\",severity=\"critical\"} 1"
+        ));
+        assert!(text.contains(
+            "glpi_agent_watchdog_alerts_total{kind=\"resource_pressure\",severity=\"warning\"} 1"
+        ));
         assert!(text.contains("glpi_agent_load1 1.25"));
         assert!(text.contains("glpi_agent_mem_used_percent 64.50"));
     }

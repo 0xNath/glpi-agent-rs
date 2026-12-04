@@ -48,3 +48,23 @@ env = "prod"
 [metrics]
 # Optional loopback Prometheus /metrics exporter (omit or comment out to disable).
 listen_addr = "127.0.0.1:9199"
+
+[tls]
+# Optional custom CA bundle and mTLS client certificate + private key pair (PEM).
+# ca_cert_path = "/etc/glpi-agent-rs/ca.crt"
+# client_cert_path = "/etc/glpi-agent-rs/client.crt"
+# client_key_path = "/etc/glpi-agent-rs/client.key"
+# Optional SHA-256 SPKI pin allowlist ("sha256:<64-hex>" or "sha256/<base64>").
+spki_pins = []
+min_tls_1_3 = true
+# Must remain false in production; only set true for non-loopback dev ws:// or http://.
+allow_insecure_dev = false
+
+[watchdog]
+enabled = true
+interval_secs = 300
+cooldown_secs = 3600
+# Local PEM certificates monitored for X.509 notAfter expiry (triggers alert.cert_expiring).
+cert_paths = []
+warn_days = 30
+critical_days = 7

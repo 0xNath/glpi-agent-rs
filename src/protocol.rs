@@ -15,6 +15,7 @@ use crate::collector::{self, AlertFlags, TelemetrySample};
 use crate::config::Config;
 use crate::diff::InventoryDelta;
 use crate::probes::{self, ALLOWED_PROBES, ProbeAuditEvent, ProbeOutcome, TokenBucket};
+use crate::watchdog::{CertExpiringAlert, ResourcePressureAlert};
 
 pub const PROTOCOL_VERSION: u8 = 1;
 
@@ -43,6 +44,16 @@ pub enum Outgoing {
     InventoryDelta {
         v: u8,
         delta: InventoryDelta,
+    },
+    #[serde(rename = "alert.cert_expiring")]
+    AlertCertExpiring {
+        v: u8,
+        alert: CertExpiringAlert,
+    },
+    #[serde(rename = "alert.resource_pressure")]
+    AlertResourcePressure {
+        v: u8,
+        alert: ResourcePressureAlert,
     },
     ProbeAudit {
         v: u8,

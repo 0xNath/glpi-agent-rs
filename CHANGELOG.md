@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.3.0
+
+- **Rich hardware, storage & container runtime collectors (`src/collectors/storage.rs`,
+  `src/collectors/runtime.rs`)**:
+  - Pure-Rust Linux `/sys/block` and `/proc/mounts` collector extracting disk devices
+    (model, size bytes, rotational/SSD/NVMe/virtual classification) and mount capacity /
+    inode pressure indicators with zero external shell commands.
+  - Pure-Rust `/proc/net/udp` & `/proc/net/udp6` listening socket parsers integrated into
+    `listening_ports`.
+  - Read-only container runtime presence detector (Podman/Docker/containerd/CRI-O sockets
+    and `/proc/1/cgroup`) automatically enriching `glpi-cmdb-drift` snapshots with
+    `container.*` tags.
+- **Proactive local certificate & threshold watchdog (`src/watchdog.rs`)**:
+  - Pure-Rust PEM/DER X.509 `notAfter` parser (`#![forbid(unsafe_code)]`) and host
+    load/memory/disk threshold evaluator with per-alert cooldown deduplication and
+    immediate severity escalation.
+  - Emits structured `alert.cert_expiring` (`warning` <= 30d, `critical` <= 7d,
+    `expired` <= 0d, recommending `tls_cert_rotation`) and `alert.resource_pressure`
+    WebSocket events for `glpi-runbooks`, `glpi-warroom`, `glpi-realtime`, and
+    `glpi-siem-bridge`.
+- **Transport security policy & mTLS validator (`src/tls_policy.rs`)**:
+  - Startup validation for `[tls]` (`ca_cert_path`, paired `client_cert_path` /
+    `client_key_path` with key-family mismatch detection, SHA-256 SPKI pin allowlist,
+    `min_tls_1_3` flag, and strict rejection of non-loopback `ws://` / `http://` unless
+    `allow_insecure_dev = true`).
+- **Extended Prometheus metrics (`src/metrics.rs`)**:
+  - Added `glpi_agent_ws_rtt_ms_bucket` (plus `_sum`/`_count`) WebSocket heartbeat RTT
+    histogram, `glpi_agent_watchdog_alerts_total{kind,severity}`,
+    `glpi_agent_spool_depth_bytes`, and `glpi_agent_diff_events_total`.
+
 ## 0.2.0
 
 - **Incremental inventory diffing (`src/diff.rs`)**: deterministic SHA-256 host snapshot

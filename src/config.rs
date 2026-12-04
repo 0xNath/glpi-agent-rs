@@ -9,6 +9,9 @@ use figment::Figment;
 use figment::providers::{Env, Format, Serialized, Toml};
 use serde::{Deserialize, Serialize};
 
+use crate::tls_policy::{self, TlsSection};
+use crate::watchdog::{DEFAULT_COOLDOWN_SECS, DEFAULT_CRITICAL_DAYS, DEFAULT_WARN_DAYS};
+
 /// A secret that never appears in `Debug` or logs.
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(transparent)]
@@ -130,6 +133,61 @@ pub struct MetricsSection {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct WatchdogSection {
+    /// Enable proactive local certificate & resource watchdog.
+    #[serde(default = "default_watchdog_enabled")]
+    pub enabled: bool,
+    /// Interval in seconds between watchdog evaluations.
+    #[serde(default = "default_watchdog_interval_secs")]
+    pub interval_secs: u64,
+    /// Cooldown deduplication window in seconds for repeated alerts of the same severity.
+    #[serde(default = "default_watchdog_cooldown_secs")]
+    pub cooldown_secs: u64,
+    /// Local PEM certificate files to monitor for X.509 `notAfter` expiration.
+    #[serde(default)]
+    pub cert_paths: Vec<PathBuf>,
+    /// Emit `warning` when certificate expires within this many days.
+    #[serde(default = "default_cert_warn_days")]
+    pub warn_days: i64,
+    /// Emit `critical` when certificate expires within this many days.
+    #[serde(default = "default_cert_critical_days")]
+    pub critical_days: i64,
+}
+
+fn default_watchdog_enabled() -> bool {
+    true
+}
+
+fn default_watchdog_interval_secs() -> u64 {
+    300
+}
+
+fn default_watchdog_cooldown_secs() -> u64 {
+    DEFAULT_COOLDOWN_SECS
+}
+
+fn default_cert_warn_days() -> i64 {
+    DEFAULT_WARN_DAYS
+}
+
+fn default_cert_critical_days() -> i64 {
+    DEFAULT_CRITICAL_DAYS
+}
+
+impl Default for WatchdogSection {
+    fn default() -> Self {
+        Self {
+            enabled: default_watchdog_enabled(),
+            interval_secs: default_watchdog_interval_secs(),
+            cooldown_secs: default_watchdog_cooldown_secs(),
+            cert_paths: Vec::new(),
+            warn_days: default_cert_warn_days(),
+            critical_days: default_cert_critical_days(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Config {
     pub glpi: GlpiSection,
     pub realtime: RealtimeSection,
@@ -145,6 +203,10 @@ pub struct Config {
     pub cmdb_drift: CmdbDriftSection,
     #[serde(default)]
     pub metrics: MetricsSection,
+    #[serde(default)]
+    pub tls: TlsSection,
+    #[serde(default)]
+    pub watchdog: WatchdogSection,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -178,6 +240,8 @@ impl Default for Config {
             spool: SpoolSection::default(),
             cmdb_drift: CmdbDriftSection::default(),
             metrics: MetricsSection::default(),
+            tls: TlsSection::default(),
+            watchdog: WatchdogSection::default(),
         }
     }
 }
@@ -207,11 +271,27 @@ impl Config {
 
     pub fn validate(&self) -> Result<(), ConfigError> {
         if let Some(url) = &self.glpi.inventory_url {
-            check_url(url, &["https"], &["http"], "glpi.inventory_url")?;
+            tls_policy::validate_target_url(
+                url,
+                &["https"],
+                &["http"],
+                "glpi.inventory_url",
+                self.tls.allow_insecure_dev,
+            )
+            .map_err(|e| ConfigError::Invalid(e.to_string()))?;
         }
         if let Some(url) = &self.realtime.ws_url {
-            check_url(url, &["wss"], &["ws"], "realtime.ws_url")?;
+            tls_policy::validate_target_url(
+                url,
+                &["wss"],
+                &["ws"],
+                "realtime.ws_url",
+                self.tls.allow_insecure_dev,
+            )
+            .map_err(|e| ConfigError::Invalid(e.to_string()))?;
         }
+        tls_policy::validate_tls_section(&self.tls)
+            .map_err(|e| ConfigError::Invalid(e.to_string()))?;
         if self.telemetry.interval_secs == 0 {
             return Err(ConfigError::Invalid(
                 "telemetry.interval_secs must be > 0".into(),
@@ -233,6 +313,17 @@ impl Config {
         if self.spool.max_bytes == 0 {
             return Err(ConfigError::Invalid("spool.max_bytes must be > 0".into()));
         }
+        if self.watchdog.interval_secs == 0 {
+            return Err(ConfigError::Invalid(
+                "watchdog.interval_secs must be > 0".into(),
+            ));
+        }
+        if self.watchdog.critical_days < 0 || self.watchdog.warn_days < self.watchdog.critical_days
+        {
+            return Err(ConfigError::Invalid(
+                "watchdog.warn_days must be >= watchdog.critical_days >= 0".into(),
+            ));
+        }
         if let Some(addr) = &self.metrics.listen_addr {
             addr.parse::<SocketAddr>().map_err(|e| {
                 ConfigError::Invalid(format!("metrics.listen_addr: invalid address: {e}"))
@@ -240,34 +331,6 @@ impl Config {
         }
         Ok(())
     }
-}
-
-/// TLS is mandatory except for loopback hosts (development and tests).
-fn check_url(url: &str, secure: &[&str], plain: &[&str], name: &str) -> Result<(), ConfigError> {
-    let (scheme, rest) = url
-        .split_once("://")
-        .ok_or_else(|| ConfigError::Invalid(format!("{name}: not a URL")))?;
-    if secure.contains(&scheme) {
-        return Ok(());
-    }
-    if plain.contains(&scheme) {
-        let authority = rest.split(['/', '?']).next().unwrap_or("");
-        let authority = authority.rsplit('@').next().unwrap_or("");
-        let host = if let Some(stripped) = authority.strip_prefix('[') {
-            stripped.split(']').next().unwrap_or("")
-        } else {
-            authority.split(':').next().unwrap_or("")
-        };
-        if matches!(host, "localhost" | "127.0.0.1" | "::1") {
-            return Ok(());
-        }
-        return Err(ConfigError::Invalid(format!(
-            "{name}: plain {scheme}:// is only allowed for loopback hosts, use TLS"
-        )));
-    }
-    Err(ConfigError::Invalid(format!(
-        "{name}: unsupported scheme {scheme}://"
-    )))
 }
 
 #[cfg(test)]

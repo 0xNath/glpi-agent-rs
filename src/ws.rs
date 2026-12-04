@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::watch;
@@ -14,9 +14,10 @@ use crate::collector;
 use crate::config::Config;
 use crate::diff::{self, HostSnapshot};
 use crate::metrics::AgentMetrics;
-use crate::probes::{ProbeOutcome, TokenBucket};
+use crate::probes::{self, ProbeOutcome, TokenBucket};
 use crate::protocol::{self, Incoming, Outgoing, PROTOCOL_VERSION};
 use crate::spool::{self, OfflineSpool, SpoolPushOutcome};
+use crate::watchdog::Watchdog;
 
 /// Delay before reconnect attempt `attempt` (0-based): 1 s doubling to 60 s, plus up to
 /// 25 % jitter derived from `jitter_seed` (any u64).
@@ -105,10 +106,26 @@ async fn run_session_with_state(
         config.probes.rate_limit_burst,
         config.probes.rate_limit_per_sec,
     );
+    let mut watchdog = Watchdog::new(
+        config.watchdog.cooldown_secs,
+        config.watchdog.warn_days,
+        config.watchdog.critical_days,
+    );
     let mut ticker = tokio::time::interval(Duration::from_secs(config.telemetry.interval_secs));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-    let result: anyhow::Result<bool> = loop {
+    let mut watchdog_ticker =
+        tokio::time::interval(Duration::from_secs(config.watchdog.interval_secs.max(1)));
+    watchdog_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    let mut heartbeat_ticker = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(30),
+        Duration::from_secs(30),
+    );
+    heartbeat_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_ping_sent: Option<Instant> = None;
+
+    let result: anyhow::Result<bool> = 'session: loop {
         tokio::select! {
             _ = ticker.tick(), if welcomed => {
                 let sample = collector::collect_telemetry(&config.thresholds);
@@ -121,7 +138,7 @@ async fn run_session_with_state(
                 };
                 if let Err(e) = send(&mut sink, &tel_msg).await {
                     enqueue_frame(spool, metrics, &tel_msg);
-                    break Err(e);
+                    break 'session Err(e);
                 }
 
                 if sample.alerts.any() {
@@ -133,7 +150,7 @@ async fn run_session_with_state(
                     };
                     if let Err(e) = send(&mut sink, &alert_msg).await {
                         enqueue_frame(spool, metrics, &alert_msg);
-                        break Err(e);
+                        break 'session Err(e);
                     }
                 }
 
@@ -146,15 +163,60 @@ async fn run_session_with_state(
                             v: PROTOCOL_VERSION,
                             delta,
                         };
-                        metrics.inventory_deltas_total.fetch_add(1, Ordering::Relaxed);
+                        metrics.record_diff_event();
                         if let Err(e) = send(&mut sink, &delta_msg).await {
                             enqueue_frame(spool, metrics, &delta_msg);
                             *last_snapshot = Some(current_snap);
-                            break Err(e);
+                            break 'session Err(e);
                         }
                     }
                 }
                 *last_snapshot = Some(current_snap);
+            }
+            _ = watchdog_ticker.tick(), if welcomed && config.watchdog.enabled => {
+                let now_u64 = probes::now_unix_secs();
+                let cert_alerts = watchdog.check_certificates(
+                    &config.agent.device_id,
+                    &config.watchdog.cert_paths,
+                    now_u64 as i64,
+                );
+                for alert in cert_alerts {
+                    metrics.record_watchdog_alert("cert_expiring", alert.severity.as_str());
+                    let msg = Outgoing::AlertCertExpiring {
+                        v: PROTOCOL_VERSION,
+                        alert,
+                    };
+                    if let Err(e) = send(&mut sink, &msg).await {
+                        enqueue_frame(spool, metrics, &msg);
+                        break 'session Err(e);
+                    }
+                }
+                let health = probes::collect_health_summary(config);
+                let res_alerts = watchdog.check_resources(
+                    &config.agent.device_id,
+                    health.load1,
+                    health.mem_used_percent,
+                    health.disk_free_percent,
+                    &config.thresholds,
+                    now_u64,
+                );
+                for alert in res_alerts {
+                    metrics.record_watchdog_alert("resource_pressure", alert.severity.as_str());
+                    let msg = Outgoing::AlertResourcePressure {
+                        v: PROTOCOL_VERSION,
+                        alert,
+                    };
+                    if let Err(e) = send(&mut sink, &msg).await {
+                        enqueue_frame(spool, metrics, &msg);
+                        break 'session Err(e);
+                    }
+                }
+            }
+            _ = heartbeat_ticker.tick(), if welcomed => {
+                last_ping_sent = Some(Instant::now());
+                if let Err(e) = sink.send(Message::Ping(b"glpi-hb".to_vec().into())).await {
+                    break 'session Err(e.into());
+                }
             }
             frame = stream.next() => {
                 let Some(frame) = frame else { break Ok(welcomed) };
@@ -211,6 +273,11 @@ async fn run_session_with_state(
                     Ok(Message::Ping(p)) => {
                         if let Err(e) = sink.send(Message::Pong(p)).await {
                             break Err(e.into());
+                        }
+                    }
+                    Ok(Message::Pong(_)) => {
+                        if let Some(sent_at) = last_ping_sent.take() {
+                            metrics.observe_ws_rtt_ms(sent_at.elapsed().as_secs_f64() * 1000.0);
                         }
                     }
                     Ok(Message::Close(_)) => break Ok(welcomed),

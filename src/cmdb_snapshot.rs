@@ -65,7 +65,11 @@ impl CmdbDriftSnapshot {
 
     pub fn collect(config: &Config) -> Self {
         let snap = HostSnapshot::collect(config);
-        Self::from_host_snapshot(&snap, config.cmdb_drift.tags.clone())
+        let mut tags = crate::collectors::runtime::detect_container_runtime().to_cmdb_tags();
+        for (k, v) in &config.cmdb_drift.tags {
+            tags.insert(k.clone(), v.clone());
+        }
+        Self::from_host_snapshot(&snap, tags)
     }
 
     pub fn canonical_json(&self) -> Result<String, serde_json::Error> {

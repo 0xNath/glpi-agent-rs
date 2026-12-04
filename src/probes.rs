@@ -305,12 +305,13 @@ pub fn parse_proc_net_tcp6(text: &str) -> Vec<ListeningPort> {
     ports
 }
 
-/// Collects listening TCP & TCP6 ports from `/proc/net/tcp` and `/proc/net/tcp6`.
+/// Collects listening TCP, TCP6, UDP, and UDP6 ports from `/proc/net/{tcp,tcp6,udp,udp6}`.
 pub fn collect_listening_ports() -> Vec<ListeningPort> {
     let mut all = parse_proc_net_tcp(&fs::read_to_string("/proc/net/tcp").unwrap_or_default());
     all.extend(parse_proc_net_tcp6(
         &fs::read_to_string("/proc/net/tcp6").unwrap_or_default(),
     ));
+    all.extend(crate::collectors::runtime::collect_listening_udp_ports());
     all.sort_by(|a, b| {
         a.port
             .cmp(&b.port)

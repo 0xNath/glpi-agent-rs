@@ -6,12 +6,17 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
 
 A pure-Rust (`#![forbid(unsafe_code)]`) clone of GLPI-Agent. It sends **native GLPI JSON
-inventory**, streams **incremental `inventory.delta` drift events**, exports **HMAC-SHA256
-signed `glpi-cmdb-drift` snapshots**, and maintains a **resilient bidirectional WebSocket
-link** with offline spooling, live telemetry, and strictly allowlisted read-only diagnostics.
+inventory**, collects **Linux `/sys/block` storage hardware, `/proc/mounts` capacity/inode
+pressure, `/proc/net/udp{,6}` sockets, and container runtime metadata**, runs a **proactive
+X.509 certificate & threshold watchdog**, enforces **startup TLS/mTLS & SPKI pin policies**,
+streams **incremental `inventory.delta` drift events**, exports **HMAC-SHA256 signed
+`glpi-cmdb-drift` snapshots**, and maintains a **resilient bidirectional WebSocket link**
+with offline spooling, live telemetry, Prometheus `/metrics`, and strictly allowlisted
+read-only diagnostics.
 
 Integrated with GLPI, [glpi-realtime](https://github.com/0xNath/glpi-realtime),
-glpi-cmdb-drift, glpi-siem-bridge, glpi-hive, and glpi-wallboard.
+glpi-cmdb-drift, glpi-runbooks, glpi-warroom, glpi-siem-bridge, glpi-hive, and
+glpi-wallboard.
 
 ## Security Model
 
@@ -20,8 +25,12 @@ read-only probes (`inventory_now`, `telemetry_snapshot`, `drift_check`, `service
 `health_summary`, `listening_ports`, `service_status`, `network_interfaces`,
 `top_processes`).
 
-- Zero shell execution: `/proc/net/tcp`, `/proc/net/tcp6`, `/proc/net/fib_trie`,
-  `/proc/net/if_inet6`, and `/proc/<pid>/*` are parsed in pure Rust.
+- Zero shell execution: `/sys/block`, `/proc/mounts`, `/proc/net/{tcp,tcp6,udp,udp6}`,
+  `/proc/net/fib_trie`, `/proc/net/if_inet6`, `/proc/1/cgroup`, `/proc/<pid>/*`, and local
+  PEM X.509 certificates are parsed in pure Rust.
+- Startup transport security policy (`[tls]`) validates CA/mTLS client cert+key pairs,
+  SHA-256 SPKI pin allowlists, minimum TLS 1.3 flag, and rejects non-loopback `ws://` or
+  `http://` unless `tls.allow_insecure_dev = true`.
 - `service_check` and `service_status` validate names against `^[a-zA-Z0-9._@-]{1,64}$`
   and enforce the local `[services].allowed` allowlist.
 - `top_processes` automatically redacts sensitive CLI flags (`--password`, `--token`,
