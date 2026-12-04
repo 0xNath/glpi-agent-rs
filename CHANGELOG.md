@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.4.0]
+
+- **Dual-Mode Native `ferrum-itsm` (`v0.3.0+`) CMDB Telemetry Ingestion (`src/ferrum.rs`)**:
+  - Added `[ferrum]` configuration section (`enabled`, `ingest_url`, `hmac_secret`,
+    `entity_path`, `send_interval_secs`, `tags`), validated by `tls_policy.rs` (rejects
+    non-loopback `http://` unless `tls.allow_insecure_dev = true`, redacts `hmac_secret`).
+  - Builds canonical `FerrumTelemetryPayload` directly from existing pure-Rust collectors
+    (hardware, OS, `/sys/block` + `/proc/mounts` storage summary, `/proc/net/{tcp,udp}`
+    listening ports, container runtime detector, PEM cert watchdog alerts, custom tags,
+    and RFC 3339 UTC `observed_at`).
+  - Signs every `POST /api/v1/cmdb/ingest` request with byte-for-byte compatible
+    `X-Ferrum-Agent-Signature` (lowercase hex `HMAC-SHA256(secret, "{timestamp}.{body}")`)
+    and `X-Ferrum-Agent-Timestamp` (UTC Unix epoch seconds, ±300 s anti-replay window).
+  - Added `--print-ferrum-payload` and `--push-ferrum-once` CLI modes, plus periodic
+    background pushing in `--daemon` mode (alongside or instead of GLPI mode) reusing
+    `OfflineSpool` with fresh re-signing on FIFO recovery.
+  - Added Prometheus counters `glpi_agent_ferrum_sent_total`,
+    `glpi_agent_ferrum_errors_total`, and `glpi_agent_ferrum_spooled_total`.
+- **End-to-End Ferrum Wire Compatibility Tests (`tests/ferrum_protocol.rs`)**:
+  - Verifies canonical 15-field JSON schema, byte-for-byte HMAC-SHA256 signature &
+    anti-replay verification, TLS policy enforcement, dual-mode simultaneous GLPI+Ferrum
+    configuration, and mock HTTP round-trips (200/202 OK and 401/403/500 spool + FIFO flush).
+
 ## [0.3.1]
 
 - **Hardened multi-stage `Containerfile` (`.containerignore`, `Containerfile`)**:

@@ -19,6 +19,9 @@ pub const WS_RTT_BUCKETS_MS: [f64; 10] = [
 pub struct AgentMetrics {
     pub inventory_sent_total: AtomicU64,
     pub inventory_errors_total: AtomicU64,
+    pub ferrum_sent_total: AtomicU64,
+    pub ferrum_errors_total: AtomicU64,
+    pub ferrum_spooled_total: AtomicU64,
     pub inventory_deltas_total: AtomicU64,
     pub diff_events_total: AtomicU64,
     pub ws_reconnects_total: AtomicU64,
@@ -117,6 +120,24 @@ impl AgentMetrics {
             "glpi_agent_inventory_errors_total",
             "Total GLPI inventory transmission errors.",
             self.inventory_errors_total.load(Ordering::Relaxed),
+        );
+        push_counter(
+            &mut out,
+            "glpi_agent_ferrum_sent_total",
+            "Total native Ferrum CMDB telemetry payloads successfully sent.",
+            self.ferrum_sent_total.load(Ordering::Relaxed),
+        );
+        push_counter(
+            &mut out,
+            "glpi_agent_ferrum_errors_total",
+            "Total native Ferrum CMDB telemetry transmission errors.",
+            self.ferrum_errors_total.load(Ordering::Relaxed),
+        );
+        push_counter(
+            &mut out,
+            "glpi_agent_ferrum_spooled_total",
+            "Total native Ferrum CMDB telemetry payloads queued in offline spool.",
+            self.ferrum_spooled_total.load(Ordering::Relaxed),
         );
         push_counter(
             &mut out,

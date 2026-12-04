@@ -126,6 +126,47 @@ pub struct CmdbDriftSection {
     pub tags: BTreeMap<String, String>,
 }
 
+/// `[ferrum]` configuration section for native `ferrum-itsm` CMDB telemetry ingestion
+/// (`POST /api/v1/cmdb/ingest` with HMAC-SHA256 authentication).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct FerrumSection {
+    /// Enable native Ferrum ITSM CMDB telemetry push mode.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Target Ferrum CMDB ingest endpoint, e.g. `https://ferrum.example.org/api/v1/cmdb/ingest`.
+    #[serde(default)]
+    pub ingest_url: Option<String>,
+    /// Shared HMAC-SHA256 secret for `X-Ferrum-Agent-Signature` / `X-Ferrum-Agent-Timestamp`.
+    #[serde(default)]
+    pub hmac_secret: Secret,
+    /// Optional Ferrum CMDB entity path scope (e.g. `/root/corp/fr/`).
+    #[serde(default)]
+    pub entity_path: Option<String>,
+    /// Seconds between periodic Ferrum telemetry pushes in daemon mode.
+    #[serde(default = "default_ferrum_send_interval_secs")]
+    pub send_interval_secs: u64,
+    /// Free-form operational tags attached to Ferrum telemetry payloads.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+fn default_ferrum_send_interval_secs() -> u64 {
+    300
+}
+
+impl Default for FerrumSection {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ingest_url: None,
+            hmac_secret: Secret::default(),
+            entity_path: None,
+            send_interval_secs: default_ferrum_send_interval_secs(),
+            tags: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct MetricsSection {
     /// Optional local bind address for Prometheus `/metrics`, e.g. `127.0.0.1:9199`.
@@ -207,6 +248,8 @@ pub struct Config {
     pub tls: TlsSection,
     #[serde(default)]
     pub watchdog: WatchdogSection,
+    #[serde(default)]
+    pub ferrum: FerrumSection,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -242,6 +285,7 @@ impl Default for Config {
             metrics: MetricsSection::default(),
             tls: TlsSection::default(),
             watchdog: WatchdogSection::default(),
+            ferrum: FerrumSection::default(),
         }
     }
 }
@@ -289,6 +333,47 @@ impl Config {
                 self.tls.allow_insecure_dev,
             )
             .map_err(|e| ConfigError::Invalid(e.to_string()))?;
+        }
+        if let Some(url) = &self.ferrum.ingest_url {
+            tls_policy::validate_target_url(
+                url,
+                &["https"],
+                &["http"],
+                "ferrum.ingest_url",
+                self.tls.allow_insecure_dev,
+            )
+            .map_err(|e| ConfigError::Invalid(e.to_string()))?;
+        }
+        if self.ferrum.send_interval_secs == 0 {
+            return Err(ConfigError::Invalid(
+                "ferrum.send_interval_secs must be > 0".into(),
+            ));
+        }
+        if let Some(entity_path) = &self.ferrum.entity_path
+            && entity_path.trim().is_empty()
+        {
+            return Err(ConfigError::Invalid(
+                "ferrum.entity_path must not be empty when set".into(),
+            ));
+        }
+        if self.ferrum.enabled {
+            if self
+                .ferrum
+                .ingest_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+            {
+                return Err(ConfigError::Invalid(
+                    "ferrum.ingest_url must be set when ferrum.enabled = true".into(),
+                ));
+            }
+            if self.ferrum.hmac_secret.is_empty() {
+                return Err(ConfigError::Invalid(
+                    "ferrum.hmac_secret must be set when ferrum.enabled = true".into(),
+                ));
+            }
         }
         tls_policy::validate_tls_section(&self.tls)
             .map_err(|e| ConfigError::Invalid(e.to_string()))?;

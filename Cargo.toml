@@ -1,9 +1,9 @@
 [package]
 name = "glpi-agent-rs"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-description = "Rust clone of GLPI-Agent with real-time WebSocket telemetry and on-demand diagnostics"
+description = "Dual-mode Rust agent for GLPI inventory/WS and native Ferrum ITSM CMDB telemetry"
 repository = "https://github.com/0xNath/glpi-agent-rs"
 publish = false
 

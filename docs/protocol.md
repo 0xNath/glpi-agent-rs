@@ -57,3 +57,22 @@ Exported `AgentRsAdapter` snapshots are signed with HMAC-SHA256 over
 
 - `X-Agent-Signature: sha256=<64-char lowercase hex>`
 - `X-Agent-Timestamp: <unix epoch seconds>` (anti-replay window, default 300 s)
+
+## Native `ferrum-itsm` CMDB Ingestion (`POST /api/v1/cmdb/ingest`)
+
+When `[ferrum] enabled = true` (or via `--push-ferrum-once`), the agent pushes canonical
+`FerrumTelemetryPayload` JSON directly to `ferrum-itsm` (`v0.3.0+`) alongside or instead of
+GLPI mode:
+
+- **Headers**:
+  - `Content-Type: application/json`
+  - `X-Ferrum-Agent-Timestamp: <unix epoch seconds>` (UTC ASCII integer, ±300 s window)
+  - `X-Ferrum-Agent-Signature: <64-char lowercase hex>` computed as
+    `HMAC-SHA256(secret, "{timestamp}.{raw_http_body}")`
+  - `X-Ferrum-Entity-Path: <entity_path>` (optional, sent when configured)
+- **Canonical Payload Fields**: `agent_id`, `hostname`, `fqdn`, `serial`, `os_name`,
+  `os_version`, `cpu_cores`, `memory_mb`, `ip_addresses`, `listening_ports`,
+  `storage_summary`, `container_runtime`, `cert_alerts`, `tags`, `observed_at` (RFC 3339 UTC).
+- **Offline Resilience**: In `--daemon` mode, failed pushes (network errors, 401/403, 5xx)
+  are persisted in `OfflineSpool` (`<spool.dir>/ferrum/spool.jsonl`) and flushed FIFO upon
+  recovery with fresh `X-Ferrum-Agent-Timestamp` / `X-Ferrum-Agent-Signature` headers.

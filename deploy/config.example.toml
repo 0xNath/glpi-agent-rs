@@ -68,3 +68,15 @@ cooldown_secs = 3600
 cert_paths = []
 warn_days = 30
 critical_days = 7
+
+[ferrum]
+# Native Ferrum ITSM (v0.3.0+) CMDB telemetry ingestion (can run alongside or instead of GLPI).
+enabled = false
+# HTTPS required on non-loopback hosts unless tls.allow_insecure_dev = true.
+# ingest_url = "https://ferrum.example.org/api/v1/cmdb/ingest"
+# Shared HMAC-SHA256 secret (prefer GLPI_AGENT_FERRUM__HMAC_SECRET in production).
+hmac_secret = ""
+# Optional Ferrum CMDB entity path scope (e.g. "/root/corp/fr/").
+# entity_path = "/root/corp/fr/"
+send_interval_secs = 300
+tags = []

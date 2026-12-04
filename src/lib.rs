@@ -9,6 +9,7 @@ pub mod collector;
 pub mod collectors;
 pub mod config;
 pub mod diff;
+pub mod ferrum;
 pub mod inventory;
 pub mod metrics;
 pub mod probes;

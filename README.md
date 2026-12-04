@@ -5,18 +5,19 @@
 [![Rust 2024](https://img.shields.io/badge/Rust-2024-orange)](https://www.rust-lang.org)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
 
-A pure-Rust (`#![forbid(unsafe_code)]`) clone of GLPI-Agent. It sends **native GLPI JSON
-inventory**, collects **Linux `/sys/block` storage hardware, `/proc/mounts` capacity/inode
-pressure, `/proc/net/udp{,6}` sockets, and container runtime metadata**, runs a **proactive
-X.509 certificate & threshold watchdog**, enforces **startup TLS/mTLS & SPKI pin policies**,
-streams **incremental `inventory.delta` drift events**, exports **HMAC-SHA256 signed
-`glpi-cmdb-drift` snapshots**, and maintains a **resilient bidirectional WebSocket link**
-with offline spooling, live telemetry, Prometheus `/metrics`, and strictly allowlisted
-read-only diagnostics.
+A dual-mode, pure-Rust (`#![forbid(unsafe_code)]`) agent supporting **native GLPI JSON
+inventory + WebSocket telemetry** AND **native `ferrum-itsm` (`v0.3.0+`) CMDB telemetry
+ingestion (`POST /api/v1/cmdb/ingest`)**. It collects **Linux `/sys/block` storage hardware,
+`/proc/mounts` capacity/inode pressure, `/proc/net/{tcp,udp}` sockets, and container runtime
+metadata**, runs a **proactive X.509 certificate & threshold watchdog**, enforces **startup
+TLS/mTLS & SPKI pin policies**, streams **incremental `inventory.delta` drift events**,
+exports **HMAC-SHA256 signed `glpi-cmdb-drift` snapshots**, and maintains a **resilient
+bidirectional WebSocket link** with offline spooling, live telemetry, Prometheus `/metrics`,
+and strictly allowlisted read-only diagnostics.
 
-Integrated with GLPI, [glpi-realtime](https://github.com/0xNath/glpi-realtime),
-glpi-cmdb-drift, glpi-runbooks, glpi-warroom, glpi-siem-bridge, glpi-hive, and
-glpi-wallboard.
+Integrated with GLPI, [ferrum-itsm](https://github.com/0xNath/ferrum-itsm),
+[glpi-realtime](https://github.com/0xNath/glpi-realtime), glpi-cmdb-drift, glpi-runbooks,
+glpi-warroom, glpi-siem-bridge, glpi-hive, and glpi-wallboard.
 
 ## Security Model
 
@@ -44,16 +45,18 @@ read-only probes (`inventory_now`, `telemetry_snapshot`, `drift_check`, `service
 cargo build --release
 glpi-agent-rs --print-inventory                      # GLPI native inventory JSON
 glpi-agent-rs --config config.toml --print-cmdb-snapshot  # signed glpi-cmdb-drift snapshot
+glpi-agent-rs --config config.toml --print-ferrum-payload # native Ferrum ITSM CMDB JSON
 glpi-agent-rs --config config.toml --check           # validate configuration
-glpi-agent-rs --config config.toml --inventory-once  # send one inventory over HTTPS
-glpi-agent-rs --config config.toml --daemon          # inventory + WS link + /metrics
+glpi-agent-rs --config config.toml --inventory-once  # send one inventory to GLPI over HTTPS
+glpi-agent-rs --config config.toml --push-ferrum-once     # push one signed payload to Ferrum
+glpi-agent-rs --config config.toml --daemon          # GLPI + WS + Ferrum CMDB + /metrics
 ```
 
 Configuration: TOML file (see [deploy/config.example.toml](deploy/config.example.toml) and
 [deploy/glpi-agent-rs.service](deploy/glpi-agent-rs.service)) overridden by
-`GLPI_AGENT_<SECTION>__<KEY>` environment variables, e.g. `GLPI_AGENT_AGENT__TOKEN` or
-`GLPI_AGENT_CMDB_DRIFT__SIGNING_SECRET`. TLS (`https://`, `wss://`) is required except for
-loopback.
+`GLPI_AGENT_<SECTION>__<KEY>` environment variables, e.g. `GLPI_AGENT_AGENT__TOKEN`,
+`GLPI_AGENT_CMDB_DRIFT__SIGNING_SECRET`, or `GLPI_AGENT_FERRUM__HMAC_SECRET`. TLS
+(`https://`, `wss://`) is required except for loopback.
 
 ## Packaging & Deployment
 
