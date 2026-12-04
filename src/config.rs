@@ -1,7 +1,9 @@
 //! Configuration: TOML file plus `GLPI_AGENT_<SECTION>__<KEY>` environment variables.
 
+use std::collections::BTreeMap;
 use std::fmt;
-use std::path::Path;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 
 use figment::Figment;
 use figment::providers::{Env, Format, Serialized, Toml};
@@ -61,12 +63,70 @@ pub struct ThresholdsSection {
     pub load1_max: f64,
     /// Alert when used memory exceeds this percentage.
     pub mem_used_percent_max: f64,
+    /// Alert when root disk free space drops below this percentage.
+    #[serde(default = "default_disk_free_percent_min")]
+    pub disk_free_percent_min: f64,
+}
+
+fn default_disk_free_percent_min() -> f64 {
+    10.0
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct ServicesSection {
-    /// Process names (`/proc/<pid>/comm`) that `service_check` may look for.
+    /// Process/service names that `service_check` and `service_status` may inspect.
     pub allowed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct ProbesSection {
+    /// Maximum burst of remote probes accepted before rate-limiting.
+    pub rate_limit_burst: u32,
+    /// Sustained probe refill rate (tokens per second).
+    pub rate_limit_per_sec: f64,
+    /// Hard cap on `top_processes` result count.
+    pub top_processes_max: usize,
+}
+
+impl Default for ProbesSection {
+    fn default() -> Self {
+        Self {
+            rate_limit_burst: 10,
+            rate_limit_per_sec: 2.0,
+            top_processes_max: 25,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SpoolSection {
+    /// Optional directory for persistent offline spooling. When `None`, spool is in-memory only.
+    pub dir: Option<PathBuf>,
+    /// Maximum total spool size in bytes (oldest entries are evicted when exceeded).
+    pub max_bytes: usize,
+}
+
+impl Default for SpoolSection {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            max_bytes: 4 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct CmdbDriftSection {
+    /// HMAC-SHA256 shared secret for signing `glpi-cmdb-drift` snapshots.
+    pub signing_secret: Secret,
+    /// Static tags attached to exported CMDB drift snapshots (e.g. `env = "prod"`).
+    pub tags: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct MetricsSection {
+    /// Optional local bind address for Prometheus `/metrics`, e.g. `127.0.0.1:9199`.
+    pub listen_addr: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -77,6 +137,14 @@ pub struct Config {
     pub telemetry: TelemetrySection,
     pub thresholds: ThresholdsSection,
     pub services: ServicesSection,
+    #[serde(default)]
+    pub probes: ProbesSection,
+    #[serde(default)]
+    pub spool: SpoolSection,
+    #[serde(default)]
+    pub cmdb_drift: CmdbDriftSection,
+    #[serde(default)]
+    pub metrics: MetricsSection,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -103,8 +171,13 @@ impl Default for Config {
             thresholds: ThresholdsSection {
                 load1_max: 8.0,
                 mem_used_percent_max: 90.0,
+                disk_free_percent_min: default_disk_free_percent_min(),
             },
             services: ServicesSection::default(),
+            probes: ProbesSection::default(),
+            spool: SpoolSection::default(),
+            cmdb_drift: CmdbDriftSection::default(),
+            metrics: MetricsSection::default(),
         }
     }
 }
@@ -146,6 +219,24 @@ impl Config {
         }
         if self.agent.device_id.trim().is_empty() {
             return Err(ConfigError::Invalid("agent.device_id is empty".into()));
+        }
+        if self.probes.rate_limit_burst == 0 {
+            return Err(ConfigError::Invalid(
+                "probes.rate_limit_burst must be > 0".into(),
+            ));
+        }
+        if !(self.probes.rate_limit_per_sec.is_finite() && self.probes.rate_limit_per_sec > 0.0) {
+            return Err(ConfigError::Invalid(
+                "probes.rate_limit_per_sec must be finite and > 0".into(),
+            ));
+        }
+        if self.spool.max_bytes == 0 {
+            return Err(ConfigError::Invalid("spool.max_bytes must be > 0".into()));
+        }
+        if let Some(addr) = &self.metrics.listen_addr {
+            addr.parse::<SocketAddr>().map_err(|e| {
+                ConfigError::Invalid(format!("metrics.listen_addr: invalid address: {e}"))
+            })?;
         }
         Ok(())
     }
@@ -190,9 +281,15 @@ mod tests {
                 token: Secret::new("hunter2"),
                 device_id: "x".into(),
             },
+            cmdb_drift: CmdbDriftSection {
+                signing_secret: Secret::new("super-hmac-key"),
+                ..CmdbDriftSection::default()
+            },
             ..Config::default()
         };
-        assert!(!format!("{c:?}").contains("hunter2"));
+        let dbg = format!("{c:?}");
+        assert!(!dbg.contains("hunter2"));
+        assert!(!dbg.contains("super-hmac-key"));
     }
 
     #[test]
@@ -218,7 +315,7 @@ mod tests {
         let p = dir.path().join("c.toml");
         std::fs::write(
             &p,
-            "[agent]\ntoken=\"t\"\ndevice_id=\"pc1\"\n[services]\nallowed=[\"sshd\"]\n",
+            "[agent]\ntoken=\"t\"\ndevice_id=\"pc1\"\n[services]\nallowed=[\"sshd\"]\n[metrics]\nlisten_addr=\"127.0.0.1:9199\"\n",
         )
         .unwrap();
         let c = Config::load(Some(&p)).unwrap();
@@ -226,5 +323,23 @@ mod tests {
         assert_eq!(c.agent.token.expose(), "t");
         assert_eq!(c.services.allowed, vec!["sshd"]);
         assert_eq!(c.telemetry.interval_secs, 30);
+        assert_eq!(c.metrics.listen_addr.as_deref(), Some("127.0.0.1:9199"));
+    }
+
+    #[test]
+    fn validates_new_v020_fields() {
+        let mut c = Config::default();
+        c.metrics.listen_addr = Some("not-an-addr".into());
+        assert!(c.validate().is_err());
+        c.metrics.listen_addr = Some("127.0.0.1:9199".into());
+        assert!(c.validate().is_ok());
+
+        c.spool.max_bytes = 0;
+        assert!(c.validate().is_err());
+        c.spool.max_bytes = 1024;
+        assert!(c.validate().is_ok());
+
+        c.probes.rate_limit_burst = 0;
+        assert!(c.validate().is_err());
     }
 }

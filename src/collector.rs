@@ -51,6 +51,12 @@ pub struct Drive {
     pub filesystem: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Software {
+    pub name: String,
+    pub version: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Content {
     pub hardware: Hardware,
@@ -59,6 +65,8 @@ pub struct Content {
     pub memories: Vec<Memory>,
     pub networks: Vec<Network>,
     pub drives: Vec<Drive>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub softwares: Vec<Software>,
     pub versionclient: String,
 }
 
@@ -85,11 +93,13 @@ impl InventoryDocument {
 pub struct AlertFlags {
     pub load_high: bool,
     pub memory_high: bool,
+    #[serde(default)]
+    pub disk_low: bool,
 }
 
 impl AlertFlags {
     pub fn any(&self) -> bool {
-        self.load_high || self.memory_high
+        self.load_high || self.memory_high || self.disk_low
     }
 }
 
@@ -252,6 +262,39 @@ fn collect_networks() -> Vec<Network> {
     nets
 }
 
+/// Parses Debian/Ubuntu `/var/lib/dpkg/status` stanzas into sorted installed packages.
+pub fn parse_dpkg_status(text: &str) -> Vec<Software> {
+    let mut pkgs = Vec::new();
+    for stanza in text.split("\n\n") {
+        let mut name = None;
+        let mut version = None;
+        let mut installed = false;
+        for line in stanza.lines() {
+            if let Some(v) = line.strip_prefix("Package:") {
+                name = Some(v.trim().to_string());
+            } else if let Some(v) = line.strip_prefix("Version:") {
+                version = Some(v.trim().to_string());
+            } else if let Some(v) = line.strip_prefix("Status:") {
+                installed = v.contains("install ok installed");
+            }
+        }
+        if installed && let (Some(name), Some(version)) = (name, version) {
+            pkgs.push(Software { name, version });
+        }
+    }
+    pkgs.sort();
+    pkgs.dedup();
+    pkgs
+}
+
+fn collect_softwares() -> Vec<Software> {
+    let dpkg = read("/var/lib/dpkg/status");
+    if !dpkg.is_empty() {
+        return parse_dpkg_status(&dpkg);
+    }
+    Vec::new()
+}
+
 /// Collects the inventory of this machine.
 pub fn collect_inventory(device_id: &str) -> InventoryDocument {
     let mem = parse_meminfo(&read("/proc/meminfo"));
@@ -284,6 +327,7 @@ pub fn collect_inventory(device_id: &str) -> InventoryDocument {
             }],
             networks: collect_networks(),
             drives: parse_mounts(&read("/proc/mounts")),
+            softwares: collect_softwares(),
             versionclient: format!("glpi-agent-rs_v{}", env!("CARGO_PKG_VERSION")),
         },
     }
@@ -291,9 +335,22 @@ pub fn collect_inventory(device_id: &str) -> InventoryDocument {
 
 /// Computes alert flags for given readings.
 pub fn evaluate(load1: f64, mem_used_percent: f64, t: &ThresholdsSection) -> AlertFlags {
+    evaluate_with_disk(load1, mem_used_percent, None, t)
+}
+
+/// Computes alert flags including optional root disk free percentage.
+pub fn evaluate_with_disk(
+    load1: f64,
+    mem_used_percent: f64,
+    disk_free_percent: Option<f64>,
+    t: &ThresholdsSection,
+) -> AlertFlags {
     AlertFlags {
         load_high: load1 > t.load1_max,
         memory_high: mem_used_percent > t.mem_used_percent_max,
+        disk_low: disk_free_percent
+            .map(|free| free < t.disk_free_percent_min)
+            .unwrap_or(false),
     }
 }
 
@@ -373,14 +430,17 @@ mod tests {
         let t = ThresholdsSection {
             load1_max: 1.0,
             mem_used_percent_max: 50.0,
+            disk_free_percent_min: 10.0,
         };
         assert_eq!(
             evaluate(2.0, 10.0, &t),
             AlertFlags {
                 load_high: true,
-                memory_high: false
+                memory_high: false,
+                disk_low: false,
             }
         );
+        assert!(evaluate_with_disk(0.5, 10.0, Some(5.0), &t).disk_low);
         assert!(!evaluate(0.5, 10.0, &t).any());
     }
 

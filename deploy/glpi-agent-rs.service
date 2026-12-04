@@ -1,0 +1,38 @@
+[Unit]
+Description=glpi-agent-rs (GLPI inventory, drift diffing, and real-time telemetry)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/glpi-agent-rs --config /etc/glpi-agent-rs/config.toml --daemon
+Restart=on-failure
+RestartSec=5
+DynamicUser=yes
+StateDirectory=glpi-agent-rs
+StateDirectoryMode=0700
+ConfigurationDirectory=glpi-agent-rs
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

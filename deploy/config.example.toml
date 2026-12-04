@@ -1,0 +1,50 @@
+# Copy to /etc/glpi-agent-rs/config.toml; keep the file readable by the agent only (0600).
+# Environment overrides: GLPI_AGENT_<SECTION>__<KEY>, e.g. GLPI_AGENT_AGENT__TOKEN.
+
+[glpi]
+inventory_url = "https://glpi.example.org/front/inventory.php"
+inventory_interval_secs = 86400
+
+[realtime]
+ws_url = "wss://rt.example.org/agent"
+
+[agent]
+token = "change-me"
+device_id = "pc-0001"
+
+[telemetry]
+interval_secs = 30
+
+[thresholds]
+load1_max = 8.0
+mem_used_percent_max = 90.0
+disk_free_percent_min = 10.0
+
+[services]
+# service_check and service_status may only inspect these allowlisted names.
+allowed = ["sshd", "chronyd"]
+
+[probes]
+# Token bucket rate limiter for incoming remote probes.
+rate_limit_burst = 10
+rate_limit_per_sec = 2.0
+# Hard cap on top_processes results.
+top_processes_max = 25
+
+[spool]
+# Optional persistent offline spool directory (uses StateDirectory=/var/lib/glpi-agent-rs under systemd).
+dir = "/var/lib/glpi-agent-rs"
+# Maximum total spool size in bytes (oldest frames evicted first when exceeded).
+max_bytes = 4194304
+
+[cmdb_drift]
+# Shared HMAC-SHA256 secret for X-Agent-Signature / X-Agent-Timestamp snapshot signing.
+# Prefer setting via GLPI_AGENT_CMDB_DRIFT__SIGNING_SECRET in production.
+signing_secret = ""
+
+[cmdb_drift.tags]
+env = "prod"
+
+[metrics]
+# Optional loopback Prometheus /metrics exporter (omit or comment out to disable).
+listen_addr = "127.0.0.1:9199"

@@ -8,12 +8,17 @@ JSON text frames over WebSocket, each with `"type"` and `"v": 1`. Frames with an
 | type | fields |
 |---|---|
 | `register` | `device_id`, `token`, `version`, `capabilities[]` (sent first) |
-| `telemetry` | `device_id`, `sample` (`timestamp`, `load1/5/15`, `mem_total_kb`, `mem_used_percent`, `uptime_secs`, `net_rx_bytes`, `net_tx_bytes`, `alerts{load_high,memory_high}`) |
+| `telemetry` | `device_id`, `sample` (`timestamp`, `load1/5/15`, `mem_total_kb`, `mem_used_percent`, `uptime_secs`, `net_rx_bytes`, `net_tx_bytes`, `alerts{load_high,memory_high,disk_low}`) |
 | `alert` | `device_id`, `alerts`, `sample` (after a telemetry that breaches a threshold) |
+| `inventory.delta` | `delta` (`event`, `device_id`, `timestamp`, `previous_hash`, `current_hash`, `changes[]` with `category`, `field`, `op`, `old`, `new`) |
+| `probe_audit` | `event` (`timestamp`, `request_id`, `device_id`, `probe`, `outcome`, `duration_ms`, optional `error`) |
 | `reply` | `id`, `kind`, `ok`, `result` or `error` |
 | `pong` | answer to `ping` |
 
-Telemetry starts after `welcome`, every `telemetry.interval_secs`.
+Telemetry starts after `welcome`, every `telemetry.interval_secs`. When the connection
+drops, outbound telemetry, alert, `inventory.delta`, and `probe_audit` frames are queued in
+the bounded offline spool (`max_bytes`) and flushed oldest-first (FIFO) after the next
+`welcome`.
 
 ## Server to agent
 
@@ -21,15 +26,32 @@ Telemetry starts after `welcome`, every `telemetry.interval_secs`.
 |---|---|
 | `welcome` | none |
 | `ping` | none |
-| `command` | `id`, `kind`, optional `service` (service_check), `baseline` (drift_check) |
+| `command` | `id`, `kind`, optional `service` (`service_check`, `service_status`), `baseline` (`drift_check`), `limit` and `sort_by` (`top_processes`) |
 
-## Commands
+## Commands (Allowlisted Read-Only Probes)
+
+All incoming commands are checked against the closed allowlist and a per-session token
+bucket rate limiter. Every command emits a `probe_audit` event.
 
 | kind | result |
 |---|---|
 | `inventory_now` | `{inventory, hash}` |
 | `telemetry_snapshot` | `{sample}` |
 | `drift_check` | `{hash, drifted}` (`drifted` is null without `baseline`) |
-| `service_check` | `{service, running}`; error `service_not_allowed` if not allowlisted |
+| `service_check` | `{service, running}`; errors `invalid_service_name` / `service_not_allowed` |
+| `health_summary` | `{health}` (`load1/5/15`, `mem_*`, `disk_free_percent`, `uptime_secs`, `alerts`) |
+| `listening_ports` | `{ports[]}` (`protocol`, `local_addr`, `port`, `uid`, `inode`) parsed from `/proc/net/tcp{,6}` |
+| `service_status` | `{service: {name, running, state, pids}}`; validates `^[a-zA-Z0-9._@-]{1,64}$` and allowlist |
+| `network_interfaces` | `{interfaces[]}` (`name`, `mac`, `operstate`, `mtu`, `ipv4[]`, `ipv6[]`) |
+| `top_processes` | `{processes[]}` (`pid`, `name`, `state`, `rss_kb`, `cpu_ticks`, `cmdline` with secrets redacted) |
 
-Any other kind: `ok: false`, `error: "unsupported_command"`.
+Error codes: `unsupported_command`, `rate_limited`, `missing_service`,
+`invalid_service_name`, `service_not_allowed`.
+
+## Signed `glpi-cmdb-drift` Snapshot Headers
+
+Exported `AgentRsAdapter` snapshots are signed with HMAC-SHA256 over
+`"{timestamp}.{canonical_json}"`:
+
+- `X-Agent-Signature: sha256=<64-char lowercase hex>`
+- `X-Agent-Timestamp: <unix epoch seconds>` (anti-replay window, default 300 s)
