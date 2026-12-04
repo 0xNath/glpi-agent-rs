@@ -20,6 +20,23 @@ jobs:
           toolchain: stable
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Lint with clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Run test suite
+        run: cargo test
+      - name: Syntax-check Debian packaging script
+        run: bash -n deploy/build-deb.sh
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Smoke-build and verify .deb package
+        run: |
+          ./deploy/build-deb.sh target/release/glpi-agent-rs amd64 dist
+          DEB="$(ls dist/glpi-agent-rs_*_amd64.deb)"
+          dpkg-deb --info "${DEB}"
+          dpkg-deb --contents "${DEB}"
+          dpkg-deb --contents "${DEB}" | grep -q './usr/bin/glpi-agent-rs'
+          dpkg-deb --contents "${DEB}" | grep -q './lib/systemd/system/glpi-agent-rs.service'
+          dpkg-deb --contents "${DEB}" | grep -q './etc/glpi-agent-rs/config.toml'
+          dpkg-deb --info "${DEB}" conffiles | grep -qx '/etc/glpi-agent-rs/config.toml'

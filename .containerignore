@@ -1,0 +1,9 @@
+/target
+/dist
+.git
+.github
+*.deb
+*.tar.gz
+*.swp
+config.toml
+.env

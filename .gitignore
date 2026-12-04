@@ -1,4 +1,7 @@
 /target
+/dist
+*.deb
+*.tar.gz
 *.swp
 config.toml
 .env

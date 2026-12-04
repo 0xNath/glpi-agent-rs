@@ -55,9 +55,23 @@ Configuration: TOML file (see [deploy/config.example.toml](deploy/config.example
 `GLPI_AGENT_CMDB_DRIFT__SIGNING_SECRET`. TLS (`https://`, `wss://`) is required except for
 loopback.
 
-Docs: [architecture](docs/architecture.md), [security](docs/security.md),
-[protocol](docs/protocol.md), [integrations](docs/integrations.md),
-[roadmap](docs/roadmap.md).
+## Packaging & Deployment
+
+- **Debian / Ubuntu (`.deb`)**: download `glpi-agent-rs_<version>_<arch>.deb` from
+  [GitHub Releases](https://github.com/0xNath/glpi-agent-rs/releases) (verified against
+  `SHA256SUMS`), or build reproducibly from source with `./deploy/build-deb.sh`. Installs
+  `/usr/bin/glpi-agent-rs`, hardened `/lib/systemd/system/glpi-agent-rs.service`, and
+  `/etc/glpi-agent-rs/config.toml` (`0640`, preserved across upgrades via
+  `DEBIAN/conffiles`).
+- **Podman / Docker container**: multi-stage distroless [Containerfile](Containerfile)
+  running as non-root (`65532:65532`), read-only filesystem friendly, zero shell bloat.
+- **Full guide**: see [docs/deployment.md](docs/deployment.md) for `.deb` installation,
+  hardened `systemd` setup, rootless Podman commands, and the mTLS/watchdog production
+  checklist.
+
+Docs: [deployment](docs/deployment.md), [architecture](docs/architecture.md),
+[security](docs/security.md), [protocol](docs/protocol.md),
+[integrations](docs/integrations.md), [roadmap](docs/roadmap.md).
 
 ## Development
 
