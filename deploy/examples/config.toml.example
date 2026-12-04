@@ -1,0 +1,24 @@
+# Copy to /etc/glpi-agent-rs/config.toml; keep the file readable by the agent only (0600).
+# Environment overrides: GLPI_AGENT_<SECTION>__<KEY>, e.g. GLPI_AGENT_AGENT__TOKEN.
+
+[glpi]
+inventory_url = "https://glpi.example.org/front/inventory.php"
+inventory_interval_secs = 86400
+
+[realtime]
+ws_url = "wss://rt.example.org/agent"
+
+[agent]
+token = "change-me"
+device_id = "pc-0001"
+
+[telemetry]
+interval_secs = 30
+
+[thresholds]
+load1_max = 8.0
+mem_used_percent_max = 90.0
+
+[services]
+# service_check may only look for these process names.
+allowed = ["sshd", "chronyd"]
